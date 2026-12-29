@@ -1,11 +1,19 @@
 name: Build Your Own Copy
 
-# Builds an unsigned Apple TV app with the self-build options (#609) in the fork
-# of whoever runs it, for people without a Mac. It never runs in the main repo:
-# builds published there leave these options off.
+# Builds unsigned apps with the self-build options (#609) in the runner's
+# checkout. Never publishes these options from the upstream repository.
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: Platform to build
+        type: choice
+        default: all
+        options:
+          - all
+          - tvOS
+          - iOS
+          - macOS
       fel:
         description: Full Dolby Vision FEL
         type: boolean
@@ -13,25 +21,33 @@ on:
       height_audio:
         description: TrueHD Atmos and DTS:X height channels
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-your-own-${{ github.ref }}
+  group: build-your-own-${{ github.ref }}-${{ inputs.platform }}
   cancel-in-progress: true
 
 jobs:
   build:
     if: github.repository != 'l984-451/Rivulet'
+    name: Build ${{ matrix.platform }}
+    strategy:
+      # Let the remaining platforms finish even if one platform fails.
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platform == 'all' && '["tvOS","iOS","macOS"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: xcode-27
     timeout-minutes: 90
+    env:
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Same Xcode as the release builds: the `.xcode-version` pin.
+      # Same Xcode as the release builds: the .xcode-version pin.
       - name: Select Xcode
         run: |
           VERSION="$(cat .xcode-version)"
@@ -39,6 +55,7 @@ jobs:
           xcodebuild -version
 
       - name: Turn on the chosen options
+        shell: bash
         env:
           FEL: ${{ inputs.fel }}
           HEIGHT_AUDIO: ${{ inputs.height_audio }}
@@ -53,30 +70,82 @@ jobs:
           python3 Scripts/enthusiast-build.py "${FLAGS[@]}"
           cp RivuletCore/Config/Secrets.swift.template RivuletCore/Config/Secrets.swift
 
+      - name: Configure platform
+        shell: bash
+        run: |
+          case "$PLATFORM" in
+            tvOS)
+              SCHEME="Rivulet"
+              DESTINATION="generic/platform=tvOS"
+              APP_PATH="build/Build/Products/Release-appletvos/Rivulet.app"
+              ARTIFACT="Rivulet-tvOS-unsigned.ipa"
+              ;;
+            iOS)
+              SCHEME="Rivulet iOS"
+              DESTINATION="generic/platform=iOS"
+              APP_PATH="build/Build/Products/Release-iphoneos/Rivulet iOS.app"
+              ARTIFACT="Rivulet-iOS-unsigned.ipa"
+              ;;
+            macOS)
+              SCHEME="Rivulet Mac"
+              DESTINATION="platform=macOS,arch=arm64"
+              APP_PATH="build/Build/Products/Release/Rivulet.app"
+              ARTIFACT="Rivulet-Mac.zip"
+              ;;
+            *)
+              echo "::error::Unsupported platform: $PLATFORM"
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "SCHEME=$SCHEME"
+            echo "DESTINATION=$DESTINATION"
+            echo "APP_PATH=$APP_PATH"
+            echo "ARTIFACT=$ARTIFACT"
+          } >> "$GITHUB_ENV"
+
       # No -onlyUsePackageVersionsFromResolvedFile: height audio adds LibTrueHD,
       # which the committed Package.resolved doesn't list.
-      - name: Build Rivulet (Release, Apple TV, unsigned)
+      - name: Build Rivulet (Release, unsigned)
+        shell: bash
         run: |
           xcodebuild \
             -project Rivulet.xcodeproj \
-            -scheme "Rivulet" \
+            -scheme "$SCHEME" \
             -configuration Release \
-            -destination 'generic/platform=tvOS' \
+            -destination "$DESTINATION" \
             -derivedDataPath build \
             -quiet \
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Package the IPA
+      - name: Package the application
+        id: package
+        shell: bash
         run: |
-          mkdir Payload
-          cp -R build/Build/Products/Release-appletvos/Rivulet.app Payload/
-          zip -qry Rivulet-unsigned.ipa Payload
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::Expected application bundle not found: $APP_PATH"
+            exit 1
+          fi
 
-      - name: Upload the IPA
+          if [ "$PLATFORM" = macOS ]; then
+            # Preserve the app bundle layout, executable bits and symlinks.
+            # The app is unsigned and not notarized.
+            ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ARTIFACT"
+          else
+            # An IPA is a ZIP containing Payload/<application>.app.
+            mkdir Payload
+            cp -R "$APP_PATH" Payload/
+            zip -qry "$ARTIFACT" Payload
+          fi
+
+          echo "path=$ARTIFACT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the application
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: Rivulet-unsigned.ipa
+          path: ${{ steps.package.outputs.path }}
           archive: false
           if-no-files-found: error
           retention-days: 7
