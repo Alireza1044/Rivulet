@@ -51,7 +51,6 @@ jobs:
       - name: Select Xcode
         run: |
           VERSION="$(cat .xcode-version)"
-          sudo xcode-select -s "/Applications/Xcode_$VERSION.app/Contents/Developer"
           xcodebuild -version
 
       - name: Turn on the chosen options
