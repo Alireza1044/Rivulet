@@ -39,7 +39,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(inputs.platform == 'all' && '["tvOS","iOS","macOS"]' || format('["{0}"]', inputs.platform)) }}
-    runs-on: [self-hosted, macOS, ARM64, rivulet-local]
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 90
     env:
       PLATFORM: ${{ matrix.platform }}
